@@ -1,0 +1,707 @@
+openapi: 3.1.0
+info:
+  title: JOIN API
+  version: 2.0.0
+  description: 'Combine observations from several sources on one grid. Submit a run with `POST /runs`, follow it
+    with `GET /runs/{run_id}`, and download each date''s combined file from its `download_urls` once it''s over.
+
+
+    The API is reachable only from the NASA network (e.g. over the NASA VPN). The Python client (`join_client`)
+    wraps every route.'
+servers:
+- url: https://aah0g0z18e.execute-api.us-west-2.amazonaws.com
+tags:
+- name: Runs
+  description: Submit and follow runs.
+- name: Sources
+  description: The sources JOIN can combine.
+- name: Grids
+  description: Upload a grid's exact cell centers once, to run on it by id.
+paths:
+  /runs:
+    post:
+      tags:
+      - Runs
+      summary: Submit a run
+      operationId: submitRun
+      description: Checks the request, fills in defaults, and starts the run.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RunRequest'
+            examples:
+              names:
+                summary: Sources with their default settings
+                value:
+                  start_date: '2019-01-15'
+                  grid: &id001
+                    type: lis
+                    params:
+                      south_west_corner_lat: 35.098167
+                      south_west_corner_lon: -112.4942
+                      dx: 1.0
+                      dy: 1.0
+                      truelat1: 39.0
+                      truelat2: 46.0
+                      standard_lon: -100.0
+                      shape:
+                      - 1750
+                      - 2100
+                  sources:
+                  - amsr2
+                  - esa_cci_swe
+                  - icesat2
+              settings:
+                summary: Sources with settings, over a week
+                value:
+                  start_date: '2019-01-15'
+                  end_date: '2019-01-21'
+                  grid: *id001
+                  sources:
+                    viirs:
+                      access:
+                        earthdata_token: <token>
+                      regrid:
+                        radius_of_influence: 5000
+                    amsr2:
+                      options:
+                        output_units: raw
+      responses:
+        '202':
+          description: Started.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubmitResponse'
+              example:
+                run_id: run-20190115-a3f9c2
+          headers:
+            Location:
+              description: 'The run: /runs/{run_id}'
+              schema:
+                type: string
+        '400':
+          description: The request is invalid; the message names the field.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: The run couldn't be started.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /runs/{run_id}:
+    get:
+      tags:
+      - Runs
+      summary: Get a run's status
+      operationId: getRun
+      parameters:
+      - name: run_id
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The run's status.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunStatus'
+        '404':
+          description: No such run.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /runs/{run_id}/files/{date}:
+    get:
+      tags:
+      - Runs
+      summary: Download a date's combined file
+      operationId: getRunFile
+      description: Redirects to a short-lived link to the file. These are the links in a run's download_urls; they
+        don't expire.
+      parameters:
+      - name: run_id
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: date
+        in: path
+        required: true
+        schema:
+          type: string
+          format: date
+      responses:
+        '302':
+          description: 'Location: a link to the file.'
+        '404':
+          description: No such run, or no file for that date yet.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /grids:
+    post:
+      tags:
+      - Grids
+      summary: Start uploading a grid
+      operationId: startGridUpload
+      description: For lis_file grids in cloud runs. grid_id is the SHA-256 fingerprint of the grid's float32 lat
+        and lon (join_client computes it and does the upload for you). If the grid is already stored, nothing needs
+        uploading; otherwise upload the coordinates file with the returned form, then confirm.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - grid_id
+              properties:
+                grid_id:
+                  type: string
+                  pattern: ^[0-9a-f]{64}$
+      responses:
+        '200':
+          description: Whether the grid is stored, and if not, an upload form (url and fields) valid for 15 minutes.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  grid_id:
+                    type: string
+                  stored:
+                    type: boolean
+                  upload:
+                    type: object
+                    properties:
+                      url:
+                        type: string
+                      fields:
+                        type: object
+        '400':
+          description: grid_id is missing or invalid.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /grids/{grid_id}/confirm:
+    post:
+      tags:
+      - Grids
+      summary: Finish uploading a grid
+      operationId: confirmGridUpload
+      description: 'Checks the uploaded coordinates match grid_id, and keeps them. Runs can then use {"type": "lis_file",
+        "grid_id": ...}.'
+      parameters:
+      - name: grid_id
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The grid is stored.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  grid_id:
+                    type: string
+                  stored:
+                    type: boolean
+                  shape:
+                    type: array
+                    items:
+                      type: integer
+        '400':
+          description: The upload isn't a grid file, or its coordinates don't match grid_id.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Nothing was uploaded for this grid_id.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /sources:
+    get:
+      tags:
+      - Sources
+      summary: List the sources
+      operationId: listSources
+      responses:
+        '200':
+          description: Every source.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Source'
+              example:
+              - name: amsr2
+                access: sftp
+                found_by_search: false
+                needs_earthdata_token: false
+                regridder: esmf
+                regrid_defaults: {}
+                gridded: true
+                options:
+                  output_units: mm
+                variables:
+                  amsr2_snow_depth_mean:
+                    long_name: AMSR2 snow depth (daily descending-pass mean)
+                    units: mm
+                  amsr2_snow_depth_std:
+                    long_name: AMSR2 snow depth standard deviation (daily descending pass)
+                    units: mm
+              - name: esa_cci_swe
+                access: icechunk
+                found_by_search: false
+                needs_earthdata_token: false
+                regridder: esmf
+                regrid_defaults: {}
+                gridded: true
+                options: {}
+                variables:
+                  ceda_swe:
+                    long_name: CEDA ESA CCI snow water equivalent
+                    units: mm
+                  ceda_swe_std:
+                    long_name: CEDA ESA CCI SWE standard deviation
+                    units: mm
+              - name: viirs
+                access: icechunk
+                found_by_search: true
+                needs_earthdata_token: true
+                regridder: pyresample
+                regrid_defaults:
+                  tiled: true
+                gridded: false
+                options: {}
+                variables:
+                  viirs_cgf_ndsi_snow_cover:
+                    long_name: VIIRS Cloud Gap Filled NDSI Snow Cover
+                    units: percentage
+              - name: icesat2
+                access: sliderule
+                found_by_search: false
+                needs_earthdata_token: false
+                regridder: point_cloud_regrid
+                regrid_defaults: {}
+                gridded: false
+                options: {}
+                variables:
+                  icesat2_snow_depth:
+                    long_name: ICESat-2 estimated snow depth (h_mean - mosaic.median)
+                    units: meters
+                  icesat2_h_mean:
+                    long_name: ICESat-2 ATL06 land-ice surface height
+                    units: meters
+                  icesat2_3dep_dem_10m:
+                    long_name: ICESat-2 Sliderule 3DEP DEM 10M
+                    units: meters
+  /sources/{source}/files:
+    get:
+      tags:
+      - Sources
+      summary: Find a source's files
+      operationId: findFiles
+      description: The files covering a grid on each date, for sources found by an Earthdata search (e.g. viirs).
+      parameters:
+      - name: source
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: dates
+        in: query
+        required: true
+        description: A JSON list of dates, e.g. ["2019-01-15"].
+        schema:
+          type: string
+      - name: target_grid_spec
+        in: query
+        required: true
+        description: The grid, as JSON.
+        schema:
+          type: string
+      - name: token
+        in: query
+        required: true
+        description: A NASA Earthdata bearer token.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The files on each date.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FileList'
+        '400':
+          description: A parameter is missing or invalid.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '502':
+          description: The Earthdata search failed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+components:
+  schemas:
+    RunRequest:
+      additionalProperties: false
+      description: A request to combine several sources onto one grid over a date range.
+      properties:
+        start_date:
+          description: The first date.
+          format: date
+          title: Start Date
+          type: string
+        end_date:
+          anyOf:
+          - format: date
+            type: string
+          - type: 'null'
+          default: null
+          description: The last date, inclusive. Defaults to `start_date`.
+          title: End Date
+        grid:
+          description: The output grid's spec (see `join_core.grids`).
+          oneOf:
+          - $ref: '#/components/schemas/LisGrid'
+          - $ref: '#/components/schemas/LisFileGrid'
+          - $ref: '#/components/schemas/ProjectedGrid'
+        sources:
+          anyOf:
+          - additionalProperties:
+              $ref: '#/components/schemas/SourceRequest'
+            type: object
+          - type: 'null'
+          default: null
+          description: 'The sources, with their settings. A list of names means each with its
+
+            default settings. Defaults to the default sources.'
+          title: Sources
+        output_prefix:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+          description: Write the combined files here instead of the default.
+          title: Output Prefix
+        output_nodata:
+          anyOf:
+          - enum:
+            - '-9999'
+            - nan
+            type: string
+          - type: 'null'
+          default: null
+          description: 'How missing values are written: "-9999" (default) or "nan".'
+          title: Output Nodata
+        max_date_concurrency:
+          anyOf:
+          - exclusiveMinimum: 0
+            type: integer
+          - type: 'null'
+          default: null
+          description: How many dates the cloud pipeline processes at once.
+          title: Max Date Concurrency
+        use_cache:
+          default: true
+          description: 'Reuse what earlier runs made, if it''s still kept: SlideRule''s points
+
+            and regridded files. False makes them again and replaces them.'
+          title: Use Cache
+          type: boolean
+      required:
+      - start_date
+      - grid
+      title: RunRequest
+      type: object
+    SourceRequest:
+      additionalProperties: false
+      description: 'One source''s settings in a request. All optional: anything left out
+
+        comes from the source, its regridder or the defaults.
+
+
+        The three settings blocks are each checked against their owner''s
+
+        `Options`: "options" against the source''s, "regrid" against the
+
+        regridder''s, and "access" against the access type''s and login''s.'
+      properties:
+        regridder:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+          description: The regridder to use instead of the source's default.
+          title: Regridder
+        options:
+          additionalProperties: true
+          default: {}
+          description: 'Settings about the data, e.g. `{"output_units": "raw"}` for AMSR2.'
+          title: Options
+          type: object
+        regrid:
+          additionalProperties: true
+          default: {}
+          description: 'Regridder settings, e.g. `{"method": "patch"}` for ESMF.'
+          title: Regrid
+          type: object
+        access:
+          additionalProperties: true
+          default: {}
+          description: 'Settings for fetching the data, e.g. `{"earthdata_token": "..."}` for VIIRS.'
+          title: Access
+          type: object
+        overwrite:
+          default: false
+          description: Rebuild stored data and weights even if they already exist.
+          title: Overwrite
+          type: boolean
+        store_uri:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+          description: Use this Icechunk store instead of the default.
+          title: Store Uri
+        weights_prefix:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+          description: Cache ESMF weights here instead of the default.
+          title: Weights Prefix
+        output_prefix:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+          description: Write this source's regridded files here instead of the default.
+          title: Output Prefix
+      title: SourceRequest
+      type: object
+    LisGrid:
+      type: object
+      description: A LIS Lambert Conformal grid, from its WPS values.
+      required:
+      - type
+      - params
+      properties:
+        type:
+          const: lis
+        params:
+          type: object
+          required:
+          - south_west_corner_lat
+          - south_west_corner_lon
+          - dx
+          - dy
+          - truelat1
+          - truelat2
+          - standard_lon
+          - shape
+          properties:
+            south_west_corner_lat:
+              type: number
+              description: Latitude of the center of the south-west cell.
+            south_west_corner_lon:
+              type: number
+              description: Longitude of the center of the south-west cell.
+            dx:
+              type: number
+              description: Cell width, in km.
+            dy:
+              type: number
+              description: Cell height, in km.
+            truelat1:
+              type: number
+              description: First standard parallel.
+            truelat2:
+              type: number
+              description: Second standard parallel.
+            standard_lon:
+              type: number
+              description: Central meridian.
+            shape:
+              type: array
+              items:
+                type: integer
+                minimum: 1
+              minItems: 2
+              maxItems: 2
+              description: '[rows, cols].'
+    LisFileGrid:
+      type: object
+      description: A LIS grid whose cell centers are the LIS input file's own lat/lon, to match LIS exactly. Give
+        grid_id for coordinates uploaded with POST /grids, or uri for a file the service can read.
+      required:
+      - type
+      - params
+      oneOf:
+      - required:
+        - grid_id
+      - required:
+        - uri
+      properties:
+        type:
+          const: lis_file
+        grid_id:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+          description: An uploaded grid's id.
+        uri:
+          type: string
+          description: The LIS input file, at a location the service can read.
+        params:
+          $ref: '#/components/schemas/LisGrid/properties/params'
+    ProjectedGrid:
+      type: object
+      description: Evenly spaced cells in any projection.
+      required:
+      - type
+      - projection
+      - bounds
+      - shape
+      properties:
+        type:
+          const: projected
+        projection:
+          type: string
+          description: An EPSG code (e.g. "EPSG:4326") or PROJ string.
+        bounds:
+          type: array
+          items:
+            type: number
+          minItems: 4
+          maxItems: 4
+          description: '[left, bottom, right, top] outer edges, in the projection''s units.'
+        shape:
+          type: array
+          items:
+            type: integer
+            minimum: 1
+          minItems: 2
+          maxItems: 2
+          description: '[rows, cols].'
+    SubmitResponse:
+      type: object
+      properties:
+        run_id:
+          type: string
+          description: The new run's id.
+    RunStatus:
+      type: object
+      properties:
+        run_id:
+          type: string
+        status:
+          type: string
+          enum:
+          - running
+          - complete
+          - partial
+          - failed
+          description: 'complete: every source succeeded. partial: some failed; the outputs hold the rest.'
+        start_date:
+          type: string
+          format: date
+        end_date:
+          type: string
+          format: date
+        sources:
+          type: array
+          items:
+            type: string
+          description: The sources requested.
+        date_results:
+          type: object
+          description: '{source: {date: {"status": "success" | "failed", "error": ...}}}'
+        failed_sources:
+          type: object
+          description: '{source: reason} for sources with no successful date.'
+        percent_complete:
+          type: number
+          description: 0-100, over every source and date.
+        source_progress:
+          type: object
+          description: '{source: {"stage": "Prepare" | "Regrid" | "done", "percent": ...}}'
+        download_urls:
+          type: object
+          description: '{date: link} to each date''s combined file, once the run is over.'
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    Source:
+      type: object
+      properties:
+        name:
+          type: string
+        access:
+          type: string
+          description: 'How its data is reached: icechunk, sftp or sliderule.'
+        found_by_search:
+          type: boolean
+          description: Whether its files are found by an Earthdata search.
+        needs_earthdata_token:
+          type: boolean
+          description: 'Whether a run must give "access": {"earthdata_token": ...}.'
+        regridder:
+          type: string
+          description: Its default regridder.
+        regrid_defaults:
+          type: object
+          description: 'Its own default settings for that regridder, e.g. {"tiled": true}; a run''s "regrid" settings
+            override them.'
+        gridded:
+          type: boolean
+          description: Whether it's on a regular grid (and so can use ESMF).
+        options:
+          type: object
+          description: Its "options" settings, with their defaults.
+        variables:
+          type: object
+          description: '{variable: {long_name, units}} it adds to the combined file.'
+    FileList:
+      type: array
+      items:
+        type: object
+        properties:
+          date:
+            type: string
+            format: date
+          uris:
+            type: array
+            items:
+              type: string
+    Error:
+      type: object
+      properties:
+        error:
+          type: string
+          description: What went wrong.
